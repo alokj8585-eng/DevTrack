@@ -1,853 +1,349 @@
-"""
-DevTrack - Python version of app.js
-
-This file runs inside the browser using PyScript.
-It works with the SAME index.html and styles.css (all ids / classes match).
-
-Features in this file (in order):
-  1. Setup & storage      - save / load data in the browser (localStorage)
-  2. Helper functions     - small tools used everywhere
-  3. Navigation           - switching between the 4 pages
-  4. Tasks                - add, edit, delete, complete, filter
-  5. Coding sessions      - focus timer (start, pause, resume, finish)
-  6. Learning journal     - add, edit, delete, search
-  7. Overview             - stats, daily goal, weekly chart
-  8. Start the app        - connect buttons and show everything
-"""
-
-import json
-import math
-import time
-import uuid
+"""DevTrack - Python version of app.js. Runs in the browser using PyScript (same index.html + styles.css)."""
+import json, math, time, uuid
 from datetime import datetime, timedelta
 from html import escape
-
 from pyodide.ffi import create_proxy
 from pyscript import document, window
 
+# ===== 1. STORAGE (same keys as app.js, so old saved data still works) =====
+KEYS = {"tasks": "devtrack_tasks_v1", "sessions": "devtrack_sessions_v1",
+        "journal": "devtrack_journal_v1", "timer": "devtrack_timer_v1"}
 
-# ===============================================================
-# 1. SETUP & STORAGE
-# Same storage keys as app.js, so old saved data still works.
-# ===============================================================
-STORAGE = {
-    "tasks": "devtrack_tasks_v1",
-    "sessions": "devtrack_sessions_v1",
-    "journal": "devtrack_journal_v1",
-    "timer": "devtrack_timer_v1",
-}
-
-
-def read(key):
-    """Read a list from localStorage. Returns [] if nothing is saved."""
+def read(name, default):
+    """Read saved data from localStorage (default if nothing is saved)."""
     try:
-        text = window.localStorage.getItem(key)
-        if not text:
-            return []
-        return json.loads(text)
+        return json.loads(window.localStorage.getItem(KEYS[name]))
     except Exception:
-        return []
+        return default
 
-
-def write(key, value):
-    """Save a list into localStorage."""
-    window.localStorage.setItem(key, json.dumps(value))
-
-
-def read_timer():
-    """Read the saved timer. Returns None if there is no timer."""
-    try:
-        text = window.localStorage.getItem(STORAGE["timer"])
-        if not text:
-            return None
-        return json.loads(text)
-    except Exception:
-        return None
-
+def save(name):
+    """Save data[name] into localStorage."""
+    window.localStorage.setItem(KEYS[name], json.dumps(data[name]))
 
 # All app data lives in this one dictionary
-data = {
-    "tasks": read(STORAGE["tasks"]),
-    "sessions": read(STORAGE["sessions"]),
-    "journal": read(STORAGE["journal"]),
-    "timer": read_timer(),
-    "toast_timer": None,
-}
+data = {"tasks": read("tasks", []), "sessions": read("sessions", []), "journal": read("journal", []),
+        "timer": read("timer", None), "toast": None}
 
+# ===== 2. HELPER FUNCTIONS =====
+def get(element_id): return document.getElementById(element_id)       # like $ in app.js
+def uid(): return str(uuid.uuid4())                                   # unique id
+def now_iso(): return datetime.now().isoformat()                      # current date + time
+def now_ms(): return int(time.time() * 1000)                          # current time in milliseconds
+def date_key(date=None): return (date or datetime.now()).strftime("%Y-%m-%d")   # 2026-12-02
+def is_late(t): return t["dueDate"] != "" and t["dueDate"] < date_key() and t["status"] != "Completed"
 
-# ===============================================================
-# 2. HELPER FUNCTIONS
-# ===============================================================
-def get(element_id):
-    """Short way to find an element by its id (like $ in app.js)."""
-    return document.getElementById(element_id)
+def duration(seconds):
+    """3725 -> '1h 2m', 130 -> '2m 10s', 5 -> '5s'."""
+    h, m, s = seconds // 3600, seconds % 3600 // 60, seconds % 60
+    if h > 0: return f"{h}h {m}m"
+    if m > 0: return f"{m}m {s}s"
+    return f"{s}s"
 
-
-def uid():
-    """Make a unique id for a task / session / entry."""
-    return str(uuid.uuid4())
-
-
-def now_iso():
-    """Current date and time as text."""
-    return datetime.now().isoformat()
-
-
-def date_key(date=None):
-    """Date as text like 2026-12-02. If no date is given, use today."""
-    if date is None:
-        date = datetime.now()
-    return date.strftime("%Y-%m-%d")
-
-
-def format_duration(seconds):
-    """Turn seconds into text: 3725 -> '1h 2m', 130 -> '2m 10s', 5 -> '5s'."""
-    seconds = max(0, int(seconds))
-    h = seconds // 3600
-    m = (seconds % 3600) // 60
-    s = seconds % 60
-    if h > 0:
-        return str(h) + "h " + str(m) + "m"
-    elif m > 0:
-        return str(m) + "m " + str(s) + "s"
-    else:
-        return str(s) + "s"
-
-
-def find_by_id(items, item_id):
-    """Find one item (dictionary) in a list using its id. Returns None if not found."""
-    for item in items:
+def find(name, item_id):
+    """Find one item in data[name] by its id (None if not found)."""
+    for item in data[name]:
         if item["id"] == item_id:
             return item
-    return None
 
+def upsert(name, item, editing):
+    """Editing: replace the old item. Otherwise: add the new item at the top."""
+    if editing:
+        for i in range(len(data[name])):
+            if data[name][i]["id"] == item["id"]:
+                data[name][i] = item
+    else:
+        data[name].insert(0, item)
+    save(name)
 
-def show_toast(message):
-    """Show a small message at the bottom for 2.4 seconds."""
-    toast = get("toast")
-    toast.textContent = message
-    toast.classList.add("show")
-    window.clearTimeout(data["toast_timer"])
-    data["toast_timer"] = window.setTimeout(create_proxy(hide_toast), 2400)
+def remove(name, item_id, message):
+    """Delete one item, then redraw the screen and show a message."""
+    data[name].remove(find(name, item_id))
+    save(name); render(); toast(message)
 
+def toast(message):
+    """Small message at the bottom for 2.4 seconds."""
+    get("toast").textContent = message
+    get("toast").classList.add("show")
+    window.clearTimeout(data["toast"])
+    data["toast"] = window.setTimeout(create_proxy(hide_toast), 2400)
 
-def hide_toast():
-    get("toast").classList.remove("show")
+def hide_toast(): get("toast").classList.remove("show")
 
-
-def is_overdue(task, today):
-    """A task is overdue if its due date is before today and it is not completed."""
-    if task["dueDate"] != "" and task["dueDate"] < today and task["status"] != "Completed":
-        return True
-    return False
-
-
-# ===============================================================
-# 3. NAVIGATION (Overview / Tasks / Sessions / Journal)
-# ===============================================================
+# ===== 3. NAVIGATION =====
 def go(page):
-    """Show one page and hide the others."""
-    titles = {
-        "overview": "Overview",
-        "tasks": "Tasks",
-        "sessions": "Coding sessions",
-        "journal": "Learning journal",
-    }
-
+    """Show one page, hide the others, update the title."""
+    titles = {"overview": "Overview", "tasks": "Tasks", "sessions": "Coding sessions", "journal": "Learning journal"}
     for p in document.querySelectorAll(".page"):
         p.classList.toggle("active", p.id == "page-" + page)
-
     for b in document.querySelectorAll(".nav-link"):
         b.classList.toggle("active", b.getAttribute("data-page") == page)
+    get("page-title").textContent = titles[page]
 
-    get("page-title").textContent = titles.get(page, "Overview")
+def on_nav(event):
+    """Sidebar buttons (data-page) and 'Add a task' / 'View all' buttons (data-go)."""
+    b = event.currentTarget
+    go(b.getAttribute("data-page") or b.getAttribute("data-go"))
 
+# ===== 4. TASKS =====
+TASK_FIELDS = {"id": "task-id", "title": "task-title", "category": "task-category",
+               "priority": "task-priority", "status": "task-status", "dueDate": "task-due"}
 
-def on_nav_click(event):
-    """Sidebar button clicked."""
-    go(event.currentTarget.getAttribute("data-page"))
-
-
-def on_go_click(event):
-    """Buttons like 'Add a task' / 'View all' that jump to a page."""
-    go(event.currentTarget.getAttribute("data-go"))
-
-
-# ===============================================================
-# 4. TASKS
-# ===============================================================
-def reset_task_form():
-    """Clear the task form and go back to 'Add a task' mode."""
+def reset_task_form(event=None):
     get("task-form").reset()
     get("task-id").value = ""
     get("task-form-title").textContent = "Add a task"
     get("task-submit").textContent = "Save task"
     get("task-cancel").classList.add("hidden")
 
-
-def on_task_cancel(event):
-    reset_task_form()
-
-
 def on_task_submit(event):
-    """Form submitted: add a new task OR update an old one."""
+    """Add a new task OR update an old one."""
     event.preventDefault()
-
-    task_id = get("task-id").value
-    title = get("task-title").value.strip()
-
-    # Title is required
-    if title == "":
-        show_toast("Please enter a task title.")
-        return
-
-    old = find_by_id(data["tasks"], task_id)
-    status = get("task-status").value
-
-    # Keep the old created time when editing
-    created_at = now_iso()
+    task = {"createdAt": now_iso(), "updatedAt": now_iso(), "completedAt": None}
+    for field, element_id in TASK_FIELDS.items():     # copy every form field into the task
+        task[field] = get(element_id).value
+    task["title"] = task["title"].strip()
+    if task["title"] == "":
+        return toast("Please enter a task title.")
+    old = find("tasks", task["id"])
     if old is not None:
-        created_at = old["createdAt"]
+        task["createdAt"] = old["createdAt"]
+    if task["status"] == "Completed":                 # keep the old completed time if there is one
+        task["completedAt"] = (old and old["completedAt"]) or now_iso()
+    editing = task["id"] != ""
+    if not editing:
+        task["id"] = uid()
+    upsert("tasks", task, editing)
+    reset_task_form(); render()
+    toast("Task updated." if editing else "Task added.")
 
-    # Set completed time only for completed tasks
-    completed_at = None
-    if status == "Completed":
-        completed_at = now_iso()
-        if old is not None and old["completedAt"]:
-            completed_at = old["completedAt"]
-
-    # Edit mode keeps the same id, add mode makes a new id
-    if task_id != "":
-        new_id = task_id
-    else:
-        new_id = uid()
-
-    task = {
-        "id": new_id,
-        "title": title,
-        "category": get("task-category").value,
-        "priority": get("task-priority").value,
-        "status": status,
-        "dueDate": get("task-due").value,
-        "createdAt": created_at,
-        "updatedAt": now_iso(),
-        "completedAt": completed_at,
-    }
-
-    if task_id != "":
-        # Update: replace the old task in the list
-        for i in range(len(data["tasks"])):
-            if data["tasks"][i]["id"] == task_id:
-                data["tasks"][i] = task
-        message = "Task updated."
-    else:
-        # Add: put the new task at the top
-        data["tasks"].insert(0, task)
-        message = "Task added."
-
-    write(STORAGE["tasks"], data["tasks"])
-    reset_task_form()
-    render()
-    show_toast(message)
-
-
-def edit_task(task_id):
-    """Put a task's values in the form so the user can edit them."""
-    t = find_by_id(data["tasks"], task_id)
-    if t is None:
+def on_task_click(event):
+    """Buttons inside the task list: toggle (✓), edit, delete."""
+    b = event.target
+    if b.tagName != "BUTTON":
         return
-
-    get("task-id").value = t["id"]
-    get("task-title").value = t["title"]
-    get("task-category").value = t["category"]
-    get("task-priority").value = t["priority"]
-    get("task-status").value = t["status"]
-    get("task-due").value = t["dueDate"]
-    get("task-form-title").textContent = "Edit task"
-    get("task-submit").textContent = "Update task"
-    get("task-cancel").classList.remove("hidden")
-    window.scrollTo(0, 0)
-
-
-def task_action(action, task_id):
-    """Handle the 'delete' and 'toggle' buttons of a task."""
-    t = find_by_id(data["tasks"], task_id)
-    if t is None:
-        return
-
-    if action == "delete":
-        if not window.confirm('Delete "' + t["title"] + '"?'):
-            return
-        data["tasks"].remove(t)
-        show_toast("Task deleted.")
-
-    elif action == "toggle":
-        # Completed -> To do, anything else -> Completed
-        if t["status"] == "Completed":
-            t["status"] = "To do"
-            t["completedAt"] = None
-            show_toast("Task reopened.")
-        else:
-            t["status"] = "Completed"
-            t["completedAt"] = now_iso()
-            show_toast("Task completed.")
+    action, task_id = b.getAttribute("data-action"), b.getAttribute("data-id")
+    t = find("tasks", task_id)
+    if action == "edit":                              # put the task in the form
+        for field, element_id in TASK_FIELDS.items():
+            get(element_id).value = t[field]
+        get("task-form-title").textContent = "Edit task"
+        get("task-submit").textContent = "Update task"
+        get("task-cancel").classList.remove("hidden")
+        window.scrollTo(0, 0)
+    elif action == "delete":
+        if window.confirm('Delete "' + t["title"] + '"?'):
+            remove("tasks", task_id, "Task deleted.")
+    else:                                             # toggle: Completed -> To do, else -> Completed
+        done = t["status"] != "Completed"
+        t["status"] = "Completed" if done else "To do"
+        t["completedAt"] = now_iso() if done else None
         t["updatedAt"] = now_iso()
+        save("tasks"); render()
+        toast("Task completed." if done else "Task reopened.")
 
-    write(STORAGE["tasks"], data["tasks"])
-    render()
-
-
-def on_task_list_click(event):
-    """One click handler for all buttons inside the task list."""
-    button = event.target
-    if button.tagName != "BUTTON":
-        return
-
-    action = button.getAttribute("data-action")
-    task_id = button.getAttribute("data-id")
-
-    if action == "edit":
-        edit_task(task_id)
-    else:
-        task_action(action, task_id)
-
-
-def on_filter_change(event):
-    render_tasks()
-
-
-def render_tasks():
-    """Draw the task list (Tasks page) and 'Next up' list (Overview page)."""
-    filter_name = get("task-filter").value
-    today = date_key()
-
-    # Pick the tasks that match the selected filter
-    visible = []
+def render_tasks(event=None):
+    """Draw the task list (Tasks page) and the 'Next up' list (Overview page)."""
+    chosen, rows, preview, count, shown = get("task-filter").value, "", "", 0, 0
     for t in data["tasks"]:
-        if filter_name == "All":
-            visible.append(t)
-        elif filter_name == "Overdue":
-            if is_overdue(t, today):
-                visible.append(t)
-        elif t["status"] == filter_name:
-            visible.append(t)
+        late, done, title = is_late(t), t["status"] == "Completed", escape(t["title"])
+        pill = f'<span class="pill {t["priority"].lower()}">{t["priority"]}</span>'
+        if chosen == "All" or t["status"] == chosen or (chosen == "Overdue" and late):
+            count += 1
+            due = ("Due " + t["dueDate"]) if t["dueDate"] else "No deadline"
+            buttons = ""
+            for action, label in [("toggle", "✓"), ("edit", "Edit"), ("delete", "Delete")]:
+                buttons += f'<button class="icon-button" data-action="{action}" data-id="{t["id"]}">{label}</button>'
+            rows += (f'<div class="task-row{" overdue" if late else ""}{" is-done" if done else ""}">'
+                     f'<div class="task-main"><div class="task-name">{title}</div>'
+                     f'<div class="task-meta">{t["category"]} · {due}{" · OVERDUE" if late else ""}</div></div>'
+                     f'<div class="row-actions">{pill}<span class="pill{" done" if done else ""}">{t["status"]}</span>{buttons}</div></div>')
+        if not done and shown < 4:                    # 'Next up' = first 4 open tasks
+            shown += 1
+            preview += (f'<div class="preview-row"><div class="task-main"><div class="task-name">{title}</div>'
+                        f'<div class="task-meta">{t["category"]} · {t["status"]}</div></div>{pill}</div>')
+    get("task-count").textContent = f"{count} task" + ("" if count == 1 else "s")
+    get("task-list").innerHTML = rows or '<div class="empty-state">No tasks here yet. Add a task above to get started.</div>'
+    get("overview-tasks").innerHTML = preview or '<div class="empty-state">No open tasks. Enjoy the clear space.</div>'
 
-    # "1 task" or "3 tasks"
-    count_text = str(len(visible)) + " task"
-    if len(visible) != 1:
-        count_text = count_text + "s"
-    get("task-count").textContent = count_text
-
-    # Build the HTML for every task row
-    rows = ""
-    for t in visible:
-        overdue = is_overdue(t, today)
-
-        title = escape(t["title"])
-        category = escape(t["category"])
-        priority = escape(t["priority"])
-        status = escape(t["status"])
-        task_id = t["id"]
-        priority_class = t["priority"].lower()
-
-        row_class = "task-row"
-        if overdue:
-            row_class = row_class + " overdue"
-        if t["status"] == "Completed":
-            row_class = row_class + " is-done"
-
-        status_class = "pill"
-        if t["status"] == "Completed":
-            status_class = "pill done"
-
-        due_text = "No deadline"
-        if t["dueDate"] != "":
-            due_text = "Due " + escape(t["dueDate"])
-
-        overdue_text = ""
-        if overdue:
-            overdue_text = "· OVERDUE"
-
-        rows = rows + f"""
-        <div class="{row_class}">
-          <div class="task-main">
-            <div class="task-name">{title}</div>
-            <div class="task-meta">{category} · {due_text} {overdue_text}</div>
-          </div>
-          <div class="row-actions">
-            <span class="pill {priority_class}">{priority}</span>
-            <span class="{status_class}">{status}</span>
-            <button class="icon-button" data-action="toggle" data-id="{task_id}" title="Toggle complete">✓</button>
-            <button class="icon-button" data-action="edit" data-id="{task_id}">Edit</button>
-            <button class="icon-button" data-action="delete" data-id="{task_id}">Delete</button>
-          </div>
-        </div>"""
-
-    if rows == "":
-        rows = '<div class="empty-state">No tasks here yet. Add a task above to get started.</div>'
-    get("task-list").innerHTML = rows
-
-    # "Next up" on the Overview page = first 4 open tasks
-    preview = ""
-    shown = 0
-    for t in data["tasks"]:
-        if t["status"] != "Completed" and shown < 4:
-            title = escape(t["title"])
-            category = escape(t["category"])
-            status = escape(t["status"])
-            priority = escape(t["priority"])
-            priority_class = t["priority"].lower()
-            preview = preview + f"""
-            <div class="preview-row">
-              <div class="task-main">
-                <div class="task-name">{title}</div>
-                <div class="task-meta">{category} · {status}</div>
-              </div>
-              <span class="pill {priority_class}">{priority}</span>
-            </div>"""
-            shown = shown + 1
-
-    if preview == "":
-        preview = '<div class="empty-state">No open tasks. Enjoy the clear space.</div>'
-    get("overview-tasks").innerHTML = preview
-
-
-# ===============================================================
-# 5. CODING SESSIONS (focus timer)
-# The timer saves the START TIME (not a running counter),
-# so it stays correct even if the page is refreshed.
-# ===============================================================
-def save_timer():
-    """Save the timer in localStorage, or remove it if there is none."""
-    if data["timer"] is not None:
-        window.localStorage.setItem(STORAGE["timer"], json.dumps(data["timer"]))
-    else:
-        window.localStorage.removeItem(STORAGE["timer"])
-
-
-def elapsed_ms():
-    """Total milliseconds the timer has run."""
-    timer = data["timer"]
-    if timer is None:
+# ===== 5. CODING SESSIONS (focus timer) =====
+# The timer saves its START TIME (not a counter), so it stays correct after a page refresh.
+def elapsed():
+    """Milliseconds the timer has run."""
+    t = data["timer"]
+    if t is None:
         return 0
+    return t["accumulatedMs"] + (now_ms() - t["startedAt"] if t["status"] == "running" else 0)
 
-    total = timer["accumulatedMs"]
-    if timer["status"] == "running":
-        total = total + (int(time.time() * 1000) - timer["startedAt"])
-    return total
-
-
-def on_timer_start(event):
-    if data["timer"] is not None:
-        show_toast("Finish or resume your current session first.")
-        return
-
-    project = get("session-project").value.strip()
-    if project == "":
-        show_toast("Enter what you're working on first.")
-        get("session-project").focus()
-        return
-
-    data["timer"] = {
-        "id": uid(),
-        "project": project,
-        "language": get("session-language").value,
-        "status": "running",
-        "startedAt": int(time.time() * 1000),
-        "accumulatedMs": 0,
-    }
-    save_timer()
-    render_timer()
-    show_toast("Coding session started.")
-
-
-def on_timer_pause(event):
-    timer = data["timer"]
-    if timer is None or timer["status"] != "running":
-        return
-
-    # Save the time used so far, then stop counting
-    timer["accumulatedMs"] = elapsed_ms()
-    timer["status"] = "paused"
-    timer["startedAt"] = None
-    save_timer()
-    render_timer()
-    show_toast("Session paused.")
-
-
-def on_timer_resume(event):
-    timer = data["timer"]
-    if timer is None or timer["status"] != "paused":
-        return
-
-    timer["status"] = "running"
-    timer["startedAt"] = int(time.time() * 1000)
-    save_timer()
-    render_timer()
-    show_toast("Session resumed.")
-
-
-def on_timer_stop(event):
-    """Finish the session and save it in the history."""
-    timer = data["timer"]
-    if timer is None:
-        return
-
-    ms = elapsed_ms()
-    if ms < 1000:
-        if not window.confirm("This session is less than one second. Save it anyway?"):
+def on_timer(event):
+    """Start / Pause / Resume / Finish buttons (found by the button's id)."""
+    action, t = event.currentTarget.id, data["timer"]
+    if action == "timer-start":
+        project = get("session-project").value.strip()
+        if t is not None:
+            return toast("Finish or resume your current session first.")
+        if project == "":
+            get("session-project").focus()
+            return toast("Enter what you're working on first.")
+        data["timer"] = {"id": uid(), "project": project, "language": get("session-language").value,
+                         "status": "running", "startedAt": now_ms(), "accumulatedMs": 0}
+        message = "Coding session started."
+    elif action == "timer-pause" and t is not None and t["status"] == "running":
+        t["accumulatedMs"], t["status"], t["startedAt"] = elapsed(), "paused", None    # save time used so far
+        message = "Session paused."
+    elif action == "timer-resume" and t is not None and t["status"] == "paused":
+        t["status"], t["startedAt"] = "running", now_ms()
+        message = "Session resumed."
+    elif action == "timer-stop" and t is not None:
+        if elapsed() < 1000 and not window.confirm("This session is less than one second. Save it anyway?"):
             return
-
-    session = {
-        "id": timer["id"],
-        "project": timer["project"],
-        "language": timer["language"],
-        "durationSeconds": ms // 1000,
-        "date": date_key(),
-        "endedAt": now_iso(),
-    }
-    data["sessions"].insert(0, session)
-    write(STORAGE["sessions"], data["sessions"])
-
-    data["timer"] = None
-    save_timer()
-    render()
-    show_toast("Session saved.")
-
+        data["sessions"].insert(0, {"id": t["id"], "project": t["project"], "language": t["language"],
+                                    "durationSeconds": elapsed() // 1000, "date": date_key(), "endedAt": now_iso()})
+        save("sessions")
+        data["timer"], message = None, "Session saved."
+    else:
+        return
+    save("timer"); render(); toast(message)
 
 def render_timer():
     """Update the timer display and show only the correct buttons."""
-    timer = data["timer"]
+    t, s = data["timer"], elapsed() // 1000
+    state = "none" if t is None else t["status"]      # none / running / paused
+    get("timer-display").textContent = f"{s // 3600:02}:{s % 3600 // 60:02}:{s % 60:02}"
+    get("timer-status").textContent = {"none": "Ready when you are.", "paused": "Session paused",
+                                       "running": "Tracking " + (t["project"] if t else "")}[state]
+    get("timer-start").classList.toggle("hidden", state != "none")
+    get("timer-pause").classList.toggle("hidden", state != "running")
+    get("timer-resume").classList.toggle("hidden", state != "paused")
+    get("timer-stop").classList.toggle("hidden", state == "none")
 
-    # Show time as HH:MM:SS
-    s = elapsed_ms() // 1000
-    h = str(s // 3600).zfill(2)
-    m = str((s % 3600) // 60).zfill(2)
-    sec = str(s % 60).zfill(2)
-    get("timer-display").textContent = h + ":" + m + ":" + sec
-
-    # Status text under the timer
-    if timer is None:
-        status_text = "Ready when you are."
-    elif timer["status"] == "running":
-        status_text = "Tracking " + timer["project"]
-    else:
-        status_text = "Session paused"
-    get("timer-status").textContent = status_text
-
-    # Hide / show buttons depending on the timer state
-    has_timer = timer is not None
-    is_running = has_timer and timer["status"] == "running"
-    is_paused = has_timer and timer["status"] == "paused"
-
-    get("timer-start").classList.toggle("hidden", has_timer)
-    get("timer-pause").classList.toggle("hidden", not is_running)
-    get("timer-resume").classList.toggle("hidden", not is_paused)
-    get("timer-stop").classList.toggle("hidden", not has_timer)
-
-
-def on_session_list_click(event):
+def on_session_click(event):
     """Delete button inside the session history."""
-    button = event.target
-    if button.tagName != "BUTTON":
-        return
-
-    session_id = button.getAttribute("data-session-delete")
-
-    if window.confirm("Delete this session?"):
-        session = find_by_id(data["sessions"], session_id)
-        if session is not None:
-            data["sessions"].remove(session)
-        write(STORAGE["sessions"], data["sessions"])
-        render()
-        show_toast("Session deleted.")
-
+    b = event.target
+    if b.tagName == "BUTTON" and window.confirm("Delete this session?"):
+        remove("sessions", b.getAttribute("data-session-delete"), "Session deleted.")
 
 def render_sessions():
-    """Draw the session history list."""
     rows = ""
     for s in data["sessions"]:
-        project = escape(s["project"])
-        language = escape(s["language"])
-        date = escape(s["date"])
-        duration = format_duration(s["durationSeconds"])
-        session_id = s["id"]
+        rows += (f'<div class="session-row"><div class="task-main"><div class="task-name">{escape(s["project"])}</div>'
+                 f'<div class="task-meta">{s["language"]} · {s["date"]}</div></div>'
+                 f'<span class="session-duration">{duration(s["durationSeconds"])}</span>'
+                 f'<button class="icon-button" data-session-delete="{s["id"]}">Delete</button></div>')
+    get("session-list").innerHTML = rows or '<div class="empty-state">No sessions recorded yet. Start your first focus session.</div>'
 
-        rows = rows + f"""
-        <div class="session-row">
-          <div class="task-main">
-            <div class="task-name">{project}</div>
-            <div class="task-meta">{language} · {date}</div>
-          </div>
-          <span class="session-duration">{duration}</span>
-          <button class="icon-button" data-session-delete="{session_id}">Delete</button>
-        </div>"""
+# ===== 6. LEARNING JOURNAL =====
+JOURNAL_FIELDS = {"id": "journal-id", "title": "journal-title", "content": "journal-content"}
 
-    if rows == "":
-        rows = '<div class="empty-state">No sessions recorded yet. Start your first focus session.</div>'
-    get("session-list").innerHTML = rows
-
-
-def tick():
-    """Runs every second: update the timer display if it is running."""
-    timer = data["timer"]
-    if timer is not None and timer["status"] == "running":
-        render_timer()
-
-
-# ===============================================================
-# 6. LEARNING JOURNAL
-# ===============================================================
-def reset_journal_form():
-    """Clear the journal form and go back to 'New entry' mode."""
+def reset_journal_form(event=None):
     get("journal-form").reset()
     get("journal-id").value = ""
     get("journal-form-title").textContent = "New entry"
     get("journal-cancel").classList.add("hidden")
 
-
-def on_journal_cancel(event):
-    reset_journal_form()
-
-
 def on_journal_submit(event):
-    """Form submitted: add a new entry OR update an old one."""
+    """Add a new entry OR update an old one."""
     event.preventDefault()
-
-    entry_id = get("journal-id").value
-    title = get("journal-title").value.strip()
-    content = get("journal-content").value.strip()
-
-    # Both fields are required
-    if title == "" or content == "":
-        show_toast("Add a title and some notes.")
-        return
-
-    old = find_by_id(data["journal"], entry_id)
-
-    created_at = now_iso()
+    entry = {"createdAt": now_iso(), "updatedAt": now_iso()}
+    for field, element_id in JOURNAL_FIELDS.items():
+        entry[field] = get(element_id).value
+    entry["title"], entry["content"] = entry["title"].strip(), entry["content"].strip()
+    if entry["title"] == "" or entry["content"] == "":
+        return toast("Add a title and some notes.")
+    old = find("journal", entry["id"])
     if old is not None:
-        created_at = old["createdAt"]
+        entry["createdAt"] = old["createdAt"]
+    editing = entry["id"] != ""
+    if not editing:
+        entry["id"] = uid()
+    upsert("journal", entry, editing)
+    reset_journal_form(); render()
+    toast("Entry updated." if editing else "Learning entry saved.")
 
-    if entry_id != "":
-        new_id = entry_id
-    else:
-        new_id = uid()
-
-    entry = {
-        "id": new_id,
-        "title": title,
-        "content": content,
-        "createdAt": created_at,
-        "updatedAt": now_iso(),
-    }
-
-    if entry_id != "":
-        # Update: replace the old entry
-        for i in range(len(data["journal"])):
-            if data["journal"][i]["id"] == entry_id:
-                data["journal"][i] = entry
-        message = "Entry updated."
-    else:
-        # Add: put the new entry at the top
-        data["journal"].insert(0, entry)
-        message = "Learning entry saved."
-
-    write(STORAGE["journal"], data["journal"])
-    reset_journal_form()
-    render()
-    show_toast(message)
-
-
-def on_journal_list_click(event):
+def on_journal_click(event):
     """Edit / Delete buttons inside the journal list."""
-    button = event.target
-    if button.tagName != "BUTTON":
+    b = event.target
+    if b.tagName != "BUTTON":
         return
-
-    if button.hasAttribute("data-journal-edit"):
-        # Put the entry in the form for editing
-        j = find_by_id(data["journal"], button.getAttribute("data-journal-edit"))
-        if j is None:
-            return
-        get("journal-id").value = j["id"]
-        get("journal-title").value = j["title"]
-        get("journal-content").value = j["content"]
+    if b.hasAttribute("data-journal-edit"):          # put the entry in the form
+        j = find("journal", b.getAttribute("data-journal-edit"))
+        for field, element_id in JOURNAL_FIELDS.items():
+            get(element_id).value = j[field]
         get("journal-form-title").textContent = "Edit entry"
         get("journal-cancel").classList.remove("hidden")
         window.scrollTo(0, 0)
+    elif window.confirm("Delete this journal entry?"):
+        remove("journal", b.getAttribute("data-journal-delete"), "Entry deleted.")
 
-    elif button.hasAttribute("data-journal-delete"):
-        if window.confirm("Delete this journal entry?"):
-            j = find_by_id(data["journal"], button.getAttribute("data-journal-delete"))
-            if j is not None:
-                data["journal"].remove(j)
-            write(STORAGE["journal"], data["journal"])
-            render()
-            show_toast("Entry deleted.")
-
-
-def on_journal_search(event):
-    render_journal()
-
-
-def render_journal():
-    """Draw the journal entries (only the ones matching the search box)."""
-    query = get("journal-search").value.lower()
-
-    cards = ""
+def render_journal(event=None):
+    """Draw the entries that match the search box."""
+    query, cards = get("journal-search").value.lower(), ""
     for j in data["journal"]:
-        text = (j["title"] + " " + j["content"]).lower()
-        if query in text:
-            title = escape(j["title"])
-            content = escape(j["content"])
-            date = j["createdAt"][:10]
-            entry_id = j["id"]
+        if query in (j["title"] + " " + j["content"]).lower():
+            cards += (f'<article class="journal-card"><div class="journal-card-head"><strong>{escape(j["title"])}</strong>'
+                      f'<span class="journal-date">{j["createdAt"][:10]}</span></div><p>{escape(j["content"])}</p>'
+                      f'<div class="row-actions"><button class="icon-button" data-journal-edit="{j["id"]}">Edit</button>'
+                      f'<button class="icon-button" data-journal-delete="{j["id"]}">Delete</button></div></article>')
+    get("journal-list").innerHTML = cards or '<div class="empty-state">No journal entries found.</div>'
 
-            cards = cards + f"""
-            <article class="journal-card">
-              <div class="journal-card-head"><strong>{title}</strong><span class="journal-date">{date}</span></div>
-              <p>{content}</p>
-              <div class="row-actions">
-                <button class="icon-button" data-journal-edit="{entry_id}">Edit</button>
-                <button class="icon-button" data-journal-delete="{entry_id}">Delete</button>
-              </div>
-            </article>"""
-
-    if cards == "":
-        cards = '<div class="empty-state">No journal entries found.</div>'
-    get("journal-list").innerHTML = cards
-
-
-# ===============================================================
-# 7. OVERVIEW (stats, daily goal, weekly chart)
-# ===============================================================
-def seconds_on_date(key):
+# ===== 7. OVERVIEW (stats, daily goal, weekly chart) =====
+def seconds_on(key):
     """Total coding seconds on one date."""
     total = 0
     for s in data["sessions"]:
         if s["date"] == key:
-            total = total + s["durationSeconds"]
+            total += s["durationSeconds"]
     return total
 
-
 def render_overview():
-    today = date_key()
-    today_seconds = seconds_on_date(today)
-
-    # Count completed and open tasks
-    completed = 0
-    open_tasks = 0
+    today, completed = seconds_on(date_key()), 0
     for t in data["tasks"]:
         if t["status"] == "Completed":
-            completed = completed + 1
-        else:
-            open_tasks = open_tasks + 1
-
-    # The 4 stat cards
-    get("stat-today").textContent = format_duration(today_seconds)
+            completed += 1
+    get("stat-today").textContent = duration(today)
     get("stat-completed").textContent = str(completed)
-    get("stat-open").textContent = str(open_tasks)
+    get("stat-open").textContent = str(len(data["tasks"]) - completed)
     get("stat-journal").textContent = str(len(data["journal"]))
-
-    # Daily goal = 2 hours (7200 seconds)
-    percent = min(100, int(today_seconds / 7200 * 100 + 0.5))
-    get("goal-ring").setAttribute(
-        "style",
-        "background: conic-gradient(var(--accent) " + str(percent) + "%, #edf0f5 " + str(percent) + "%)",
-    )
-    get("goal-percent").textContent = str(percent) + "%"
-
-    if today_seconds >= 7200:
-        get("goal-caption").textContent = "Daily goal achieved. Great work."
-    else:
-        minutes_left = math.ceil((7200 - today_seconds) / 60)
-        get("goal-caption").textContent = str(minutes_left) + " minutes remaining today"
-
-    # Weekly chart: last 7 days (6 days ago ... today)
-    days = []
+    percent = min(100, int(today / 7200 * 100 + 0.5))                 # daily goal = 2 hours = 7200 seconds
+    get("goal-ring").setAttribute("style", f"background: conic-gradient(var(--accent) {percent}%, #edf0f5 {percent}%)")
+    get("goal-percent").textContent = f"{percent}%"
+    get("goal-caption").textContent = ("Daily goal achieved. Great work." if today >= 7200
+                                       else f"{math.ceil((7200 - today) / 60)} minutes remaining today")
+    days, biggest = [], 3600                                          # weekly chart: last 7 days
     for i in range(7):
         d = datetime.now() - timedelta(days=6 - i)
-        days.append({
-            "label": d.strftime("%a"),
-            "seconds": seconds_on_date(date_key(d)),
-        })
-
-    # The tallest bar is at least 1 hour, so small values look small
-    biggest = 3600
-    for d in days:
-        if d["seconds"] > biggest:
-            biggest = d["seconds"]
-
+        days.append((d.strftime("%a"), seconds_on(date_key(d))))
+        biggest = max(biggest, days[-1][1])
     bars = ""
-    for d in days:
-        seconds = d["seconds"]
-        label = d["label"]
-
-        height = seconds / biggest * 100
-        if seconds > 0 and height < 3:
-            height = 3
-
-        value_text = "—"
-        if seconds > 0:
-            value_text = format_duration(seconds)
-
-        bars = bars + f"""
-        <div class="chart-col">
-          <span class="chart-value">{value_text}</span>
-          <div class="bar-track"><div class="bar" style="height:{height}%"></div></div>
-          <span class="chart-day">{label}</span>
-        </div>"""
-
+    for label, seconds in days:
+        height = max(3 if seconds else 0, seconds / biggest * 100)
+        bars += (f'<div class="chart-col"><span class="chart-value">{duration(seconds) if seconds else "—"}</span>'
+                 f'<div class="bar-track"><div class="bar" style="height:{height}%"></div></div>'
+                 f'<span class="chart-day">{label}</span></div>')
     get("weekly-chart").innerHTML = bars
 
-
-# ===============================================================
-# 8. START THE APP
-# ===============================================================
+# ===== 8. START THE APP =====
 def render():
-    """Redraw everything on the screen."""
-    render_tasks()
-    render_sessions()
-    render_journal()
-    render_overview()
-    render_timer()
+    """Redraw everything."""
+    render_tasks(); render_sessions(); render_journal(); render_overview(); render_timer()
 
+def tick():
+    """Every second: refresh the timer display if it is running."""
+    if data["timer"] is not None and data["timer"]["status"] == "running":
+        render_timer()
 
-def on(element, event_name, function):
-    """Connect a function to an event (click, submit, ...) of an element."""
-    element.addEventListener(event_name, create_proxy(function))
-
-
-# Today's date at the top (example: Wednesday, December 2, 2026)
-now = datetime.now()
+now = datetime.now()                                                  # example: Wednesday, December 2, 2026
 get("today-label").textContent = now.strftime("%A, %B ") + str(now.day) + now.strftime(", %Y")
-
-# Sidebar buttons and 'go to page' buttons
-for button in document.querySelectorAll(".nav-link"):
-    on(button, "click", on_nav_click)
-for button in document.querySelectorAll("[data-go]"):
-    on(button, "click", on_go_click)
-
-# Tasks
-on(get("task-form"), "submit", on_task_submit)
-on(get("task-cancel"), "click", on_task_cancel)
-on(get("task-filter"), "change", on_filter_change)
-on(get("task-list"), "click", on_task_list_click)
-
-# Coding sessions
-on(get("timer-start"), "click", on_timer_start)
-on(get("timer-pause"), "click", on_timer_pause)
-on(get("timer-resume"), "click", on_timer_resume)
-on(get("timer-stop"), "click", on_timer_stop)
-on(get("session-list"), "click", on_session_list_click)
-
-# Journal
-on(get("journal-form"), "submit", on_journal_submit)
-on(get("journal-cancel"), "click", on_journal_cancel)
-on(get("journal-search"), "input", on_journal_search)
-on(get("journal-list"), "click", on_journal_list_click)
-
-# Show everything and update the timer every second
+for b in document.querySelectorAll(".nav-link, [data-go]"):
+    b.addEventListener("click", create_proxy(on_nav))
+for element_id, event, function in [                                  # connect buttons / forms to functions
+        ("task-form", "submit", on_task_submit), ("task-cancel", "click", reset_task_form),
+        ("task-filter", "change", render_tasks), ("task-list", "click", on_task_click),
+        ("timer-start", "click", on_timer), ("timer-pause", "click", on_timer),
+        ("timer-resume", "click", on_timer), ("timer-stop", "click", on_timer),
+        ("session-list", "click", on_session_click), ("journal-form", "submit", on_journal_submit),
+        ("journal-cancel", "click", reset_journal_form), ("journal-search", "input", render_journal),
+        ("journal-list", "click", on_journal_click)]:
+    get(element_id).addEventListener(event, create_proxy(function))
 render()
 window.setInterval(create_proxy(tick), 1000)
+

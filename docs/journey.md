@@ -85,7 +85,6 @@ Through this project, I got a better understanding of:
 
 - prompt enginering
 - Basic frontend development.
-- JavaScript functions and DOM manipulation.
 - CRUD operations.
 - Browser LocalStorage.
 - Git and GitHub.
