@@ -1,75 +1,68 @@
-# DevTrack
+DevTrack
 
-**Your development journey, organized.**
+A simple productivity tracker for developers and students. Plan your tasks, track your coding time, and keep a journal of what you learn, all in one place.
 
-DevTrack is a lightweight developer productivity tracker. It helps you manage programming tasks, record focused coding sessions, and keep a journal of what you learn.
+The app logic is written in Python and runs directly in the browser using PyScript.
 
-## Features
-
-- Overview dashboard with today's tracked time, task counts, journal count and a 7-day activity chart.
-- Task manager: add, edit, complete, filter and delete tasks.
-- Coding timer: start, pause, resume and finish sessions.
-- Timer state is restored after a page refresh.
-- Learning journal: create, edit, search and delete entries.
-- Responsive minimal interface.
-- Data is stored in the browser using `localStorage`.
-
-## Run locally
-
-No installation or build tools are required.
-
-1. Download or clone this repository.
-2. Open `index.html` in a modern browser.
-
-For a local development server, you can use the VS Code Live Server extension, or run:
-
-```bash
-python -m http.server 8000
-```
-
-Then open `http://localhost:8000`.
-
-## Technology
-
-- HTML5
-- CSS3
-- Vanilla JavaScript
-- Browser localStorage
-
-## Data and privacy
-
-This starter version stores data locally in the browser where it is used. It does **not** include Firebase, cloud sync, user accounts, or multi-device access. Clearing browser site data may remove your DevTrack records. Export and backup are not currently implemented.
-
-## Project structure
-
-```text
+Features
+Overview dashboard
+Coding time today, completed tasks, open tasks and journal entries
+Daily goal ring (target: 2 hours)
+Weekly coding activity chart (last 7 days)
+"Next up" list of your latest open tasks
+Tasks
+Add, edit, delete and mark tasks as complete
+Category, priority, due date and status for every task
+Filter by status or see only overdue tasks
+Coding sessions
+Focus timer with start, pause, resume and finish
+Timer keeps the correct time even if you refresh the page
+Session history with delete option
+Learning journal
+Add, edit and delete notes about what you learned
+Search through your entries
+Tech Used
+Part	Technology
+Page structure	HTML
+Design	CSS
+App logic	Python (via PyScript)
+Data storage	Browser localStorage
+Project Structure
 DevTrack/
-├── index.html
-├── styles.css
-├── app.js
-├── README.md
-└── docs/
-    ├── approach.md
-    ├── challenges.md
-    ├── optimizations.md
-    └── TESTING.md
-```
+├── index.html    # Page layout
+├── styles.css    # Design and styling
+├── app.py        # All the logic (written in Python)
+└── README.md     # This file
+How to Run
+Clone or download this project.
+Open a terminal in the project folder and start a local server:
+python -m http.server
+Open your browser and go to:
+http://localhost:8000
+Wait 5-10 seconds on the first load while PyScript downloads Python.
 
-## Suggested future improvements
+Notes
 
-- Firebase Authentication and Firestore sync.
-- User-selectable daily coding goal.
-- CSV/JSON export and import.
-- More analytics and date filters.
-- Automated browser tests.
-- Accessibility improvements.
+Internet is needed, because PyScript is loaded from its website.
+Do not open index.html by double-clicking it. The browser blocks loading app.py that way, so a local server is required.
+After changing app.py, refresh with Ctrl + Shift + R to avoid the old cached file.
+How the Code Is Organised (app.py)
+Section	What it does
+1. Storage	Saves and loads data from localStorage
+2. Helpers	Small reusable functions (dates, time format, find by id, messages)
+3. Navigation	Switches between the four pages
+4. Tasks	Add, edit, delete, complete and filter tasks
+5. Coding sessions	Focus timer and session history
+6. Learning journal	Add, edit, delete and search notes
+7. Overview	Stats, daily goal and weekly chart
+8. Start the app	Connects buttons to functions and draws the screen
 
-## License
+Python concepts used: variables, lists, dictionaries, functions, if / else, for loops, try / except and f-strings.
 
-Choose a license before publishing this project publicly (for example, MIT).
+Data and Privacy
 
-## Project Status
+All data is saved only in your own browser (localStorage). Nothing is sent to any server. Clearing your browser data will delete your tasks, sessions and journal entries.
 
-First version of DevTrack — a beginner-friendly developer productivity tracker.
+Author
 
-Deployment: GitHub Pages configuration in progress.
+Made by Alok Jha as a first-semester project.
